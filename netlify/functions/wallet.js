@@ -4,7 +4,7 @@ import {
   auth,
   ADMIN_UID,
   FieldValue
-} from "./_shared/wallet-data.js";
+} from "./wallet-data.js";
 
 const headers = {
   "Access-Control-Allow-Origin": "*",
