@@ -1,1 +1,192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Player Login | ADIL ESPORTS</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:#080d18;color:white;font-family:Arial,sans-serif;display:flex;align-items:center;justify-content:center;padding:18px}
+.login-box{width:100%;max-width:390px;background:#111a2b;border:1px solid #243b5c;border-radius:18px;padding:25px;box-shadow:0 0 25px #007bff22}
+.logo{text-align:center;font-size:27px;font-weight:bold;color:#24aaff;margin-bottom:7px}
+.sub{text-align:center;color:#a9b8cc;margin-bottom:25px}
+h2{text-align:center;margin:10px 0 20px}
+input{width:100%;padding:14px;margin:8px 0;background:#080f1d;border:1px solid #344762;border-radius:9px;color:white;font-size:15px;outline:none}
+button{width:100%;padding:14px;margin-top:12px;border:0;border-radius:9px;background:#078cff;color:white;font-size:16px;font-weight:bold;cursor:pointer}
+.google{background:#fff;color:#222}
+.msg{text-align:center;margin-top:14px;color:#ff7373;font-size:14px;min-height:20px}
+.switch{text-align:center;margin-top:18px;color:#b8c5d8;font-size:14px}
+.switch span{color:#29aaff;cursor:pointer;font-weight:bold}
+</style>
+</head>
+<body>
 
+<div class="login-box">
+  <div class="logo">🔥 ADIL ESPORTS</div>
+  <div class="sub">PLAYER ARENA</div>
+
+  <h2 id="heading">Player Login</h2>
+
+  <input id="name" type="text" placeholder="Player Name" style="display:none">
+  <input id="email" type="email" placeholder="Email Address">
+  <input id="password" type="password" placeholder="Password">
+
+  <button id="mainBtn" onclick="mainAction()">LOGIN</button>
+  <button class="google" onclick="googleLogin()">Continue with Google</button>
+
+  <div class="msg" id="msg"></div>
+
+  <div class="switch">
+    <span id="switchText" onclick="toggleMode()">Create New Account</span>
+  </div>
+</div>
+
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+
+<script>
+const firebaseConfig={
+ apiKey:"AIzaSyBdS8WGoFZxgApXn39m3zx1vWoH_DT7zbk",
+ authDomain:"adil-esports.firebaseapp.com",
+ projectId:"adil-esports",
+ storageBucket:"adil-esports.firebasestorage.app",
+ messagingSenderId:"593405760479",
+ appId:"1:593405760479:web:7f55fbc34aa07b76f5aa6a"
+};
+
+firebase.initializeApp(firebaseConfig);
+const auth=firebase.auth();
+const db=firebase.firestore();
+
+const ADMIN_UID="aPO8ahYRZASu0DKQ0iiaW4SOuj83";
+
+let signupMode=false;
+let busy=false;
+
+function message(t){
+ document.getElementById("msg").textContent=t;
+}
+
+function toggleMode(){
+ signupMode=!signupMode;
+ document.getElementById("heading").textContent=signupMode?"Create Player Account":"Player Login";
+ document.getElementById("name").style.display=signupMode?"block":"none";
+ document.getElementById("mainBtn").textContent=signupMode?"SIGN UP":"LOGIN";
+ document.getElementById("switchText").textContent=signupMode?"Already have an account? Login":"Create New Account";
+ message("");
+}
+
+async function checkPlayer(user){
+ if(user.uid===ADMIN_UID){
+   await auth.signOut();
+   throw new Error("Admin account Player Login par use nahi ho sakta.");
+ }
+
+ const ref=db.collection("users").doc(user.uid);
+ const snap=await ref.get();
+
+ if(!snap.exists){
+   await ref.set({
+     displayName:user.displayName||user.email.split("@")[0],
+     email:user.email||"",
+     role:"user",
+     status:"active",
+     blocked:false,
+     balance:0,
+     coins:0,
+     monthlyWins:0,
+     winnerPoints:0,
+     createdAt:firebase.firestore.FieldValue.serverTimestamp()
+   });
+ }else{
+   const data=snap.data();
+   if(data.blocked===true || data.status==="blocked" || data.status==="disabled"){
+     await auth.signOut();
+     throw new Error("Your account has been blocked. Contact Admin.");
+   }
+ }
+
+ location.replace("index.html");
+}
+
+async function mainAction(){
+ if(busy)return;
+ const email=document.getElementById("email").value.trim();
+ const password=document.getElementById("password").value;
+ const name=document.getElementById("name").value.trim();
+
+ if(!email||!password){
+   message("Email aur password enter karein.");
+   return;
+ }
+ if(signupMode&&!name){
+   message("Player name enter karein.");
+   return;
+ }
+
+ busy=true;
+ message("Please wait...");
+
+ try{
+   let result;
+   if(signupMode){
+     result=await auth.createUserWithEmailAndPassword(email,password);
+     await db.collection("users").doc(result.user.uid).set({
+       displayName:name,
+       email:email,
+       role:"user",
+       status:"active",
+       blocked:false,
+       balance:0,
+       coins:0,
+       monthlyWins:0,
+       winnerPoints:0,
+       createdAt:firebase.firestore.FieldValue.serverTimestamp()
+     });
+   }else{
+     result=await auth.signInWithEmailAndPassword(email,password);
+   }
+
+   await checkPlayer(result.user);
+
+ }catch(e){
+   message(e.message||"Login failed.");
+ }finally{
+   busy=false;
+ }
+}
+
+async function googleLogin(){
+ if(busy)return;
+ busy=true;
+ message("Opening Google Login...");
+ try{
+   const provider=new firebase.auth.GoogleAuthProvider();
+   await auth.signInWithRedirect(provider);
+ }catch(e){
+   busy=false;
+   message(e.message);
+ }
+}
+
+auth.getRedirectResult().then(async result=>{
+ if(result.user){
+   await checkPlayer(result.user);
+ }
+}).catch(e=>{
+ message(e.message||"Google login failed.");
+});
+
+auth.onAuthStateChanged(async user=>{
+ if(user){
+   try{
+     await checkPlayer(user);
+   }catch(e){
+     message(e.message);
+   }
+ }
+});
+</script>
+</body>
+  </html>
