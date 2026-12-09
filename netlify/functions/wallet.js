@@ -198,4 +198,3 @@ export const handler = async (event) => {
     return reply(status, { success: false, message });
   }
 };
-wallet.js
