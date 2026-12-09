@@ -12,33 +12,45 @@ const headers = {
   "Access-Control-Allow-Methods": "POST, OPTIONS"
 };
 
+const reply = (statusCode, data) => ({
+  statusCode,
+  headers: { ...headers, "Content-Type": "application/json" },
+  body: JSON.stringify(data)
+});
+
 export const handler = async (event) => {
   if (event.httpMethod === "OPTIONS") {
     return { statusCode: 200, headers, body: "" };
   }
 
-  const reply = (statusCode, data) => ({
-    statusCode,
-    headers: { ...headers, "Content-Type": "application/json" },
-    body: JSON.stringify(data)
-  });
-
   if (event.httpMethod !== "POST") {
-    return reply(405, { success: false, message: "POST only" });
+    return reply(405, {
+      success: false,
+      message: "POST only"
+    });
   }
 
   try {
-    const token = (event.headers.authorization || "").replace("Bearer ", "");
+    const authorization =
+      event.headers.authorization ||
+      event.headers.Authorization ||
+      "";
+
+    const token = authorization.replace(/^Bearer\s+/i, "");
+
     if (!token) {
-      return reply(401, { success: false, message: "Login required" });
+      return reply(401, {
+        success: false,
+        message: "Login required"
+      });
     }
 
     const decoded = await auth.verifyIdToken(token);
     const uid = decoded.uid;
     const data = JSON.parse(event.body || "{}");
-    const action = data.action;
+    const action = String(data.action || "");
 
-    // PLAYER: Submit withdrawal request
+    // PLAYER: WITHDRAWAL REQUEST
     if (action === "withdraw") {
       const amount = Number(data.amount);
       const method = String(data.method || "").trim();
@@ -54,11 +66,21 @@ export const handler = async (event) => {
       ];
 
       if (!Number.isFinite(amount) || amount <= 0) {
-        return reply(400, { success: false, message: "Invalid amount" });
+        return reply(400, {
+          success: false,
+          message: "Invalid amount"
+        });
       }
 
-      if (!allowedMethods.includes(method) || !accountName || !accountNumber) {
-        return reply(400, { success: false, message: "Invalid withdrawal details" });
+      if (
+        !allowedMethods.includes(method) ||
+        !accountName ||
+        !accountNumber
+      ) {
+        return reply(400, {
+          success: false,
+          message: "Invalid withdrawal details"
+        });
       }
 
       const userRef = db.collection("users").doc(uid);
@@ -67,14 +89,24 @@ export const handler = async (event) => {
       await db.runTransaction(async (tx) => {
         const userSnap = await tx.get(userRef);
 
-        if (!userSnap.exists) throw new Error("USER_NOT_FOUND");
+        if (!userSnap.exists) {
+          throw new Error("USER_NOT_FOUND");
+        }
 
         const user = userSnap.data();
-        const balance = Number(user.balance || 0);
 
-        if (balance < amount) throw new Error("INSUFFICIENT_BALANCE");
+        // balance is canonical; use legacy coins if balance is absent
+        const balance = Number(
+          user.balance !== undefined && user.balance !== null
+            ? user.balance
+            : user.coins || 0
+        );
 
-        // Deduct immediately when request is submitted
+        if (!Number.isFinite(balance) || balance < amount) {
+          throw new Error("INSUFFICIENT_BALANCE");
+        }
+
+        // Deduct immediately, and migrate legacy coins to balance
         tx.update(userRef, {
           balance: balance - amount
         });
@@ -103,27 +135,38 @@ export const handler = async (event) => {
       });
     }
 
-    // ADMIN: Approve or reject withdrawal
+    // ADMIN: APPROVE / REJECT WITHDRAWAL
     if (action === "approve" || action === "reject") {
       if (uid !== ADMIN_UID) {
-        return reply(403, { success: false, message: "Admin only" });
+        return reply(403, {
+          success: false,
+          message: "Admin only"
+        });
       }
 
-      const requestId = String(data.requestId || "");
+      const requestId = String(data.requestId || "").trim();
+
       if (!requestId) {
-        return reply(400, { success: false, message: "Request ID required" });
+        return reply(400, {
+          success: false,
+          message: "Request ID required"
+        });
       }
 
-      const requestRef = db.collection("walletRequests").doc(requestId);
+      const requestRef =
+        db.collection("walletRequests").doc(requestId);
 
       await db.runTransaction(async (tx) => {
         const requestSnap = await tx.get(requestRef);
 
-        if (!requestSnap.exists) throw new Error("REQUEST_NOT_FOUND");
+        if (!requestSnap.exists) {
+          throw new Error("REQUEST_NOT_FOUND");
+        }
 
         const request = requestSnap.data();
+        const type = String(request.type || "").toLowerCase();
 
-        if (request.type !== "Withdrawal") {
+        if (type !== "withdrawal") {
           throw new Error("NOT_WITHDRAWAL");
         }
 
@@ -132,35 +175,54 @@ export const handler = async (event) => {
         }
 
         if (action === "approve") {
-          // Money was already deducted on submission.
+          // Already deducted when player submitted the request.
+          // Never deduct a second time.
           tx.update(requestRef, {
             status: "Approved",
             processedAt: FieldValue.serverTimestamp()
           });
         } else {
-          // Refund exactly once on rejection.
+          // Refund once only, if it was deducted on submission.
           if (request.refunded === true) {
             throw new Error("ALREADY_REFUNDED");
           }
 
-          const userRef = db.collection("users").doc(
-            request.playerUid || request.uid
-          );
-
-          const userSnap = await tx.get(userRef);
-          if (!userSnap.exists) throw new Error("USER_NOT_FOUND");
-
-          const user = userSnap.data();
-          const balance = Number(user.balance || 0);
           const amount = Number(request.amount || 0);
 
           if (!Number.isFinite(amount) || amount <= 0) {
             throw new Error("INVALID_AMOUNT");
           }
 
-          tx.update(userRef, {
-            balance: balance + amount
-          });
+          const wasDeducted = request.balanceDeducted === true;
+
+          if (wasDeducted) {
+            const playerUid = request.playerUid || request.uid;
+
+            if (!playerUid) {
+              throw new Error("USER_NOT_FOUND");
+            }
+
+            const userRef =
+              db.collection("users").doc(playerUid);
+
+            const userSnap = await tx.get(userRef);
+
+            if (!userSnap.exists) {
+              throw new Error("USER_NOT_FOUND");
+            }
+
+            const user = userSnap.data();
+
+            const balance = Number(
+              user.balance !== undefined && user.balance !== null
+                ? user.balance
+                : user.coins || 0
+            );
+
+            tx.update(userRef, {
+              balance: balance + amount
+            });
+          }
 
           tx.update(requestRef, {
             status: "Rejected",
@@ -179,7 +241,10 @@ export const handler = async (event) => {
       });
     }
 
-    return reply(400, { success: false, message: "Invalid action" });
+    return reply(400, {
+      success: false,
+      message: "Invalid action"
+    });
 
   } catch (error) {
     const messages = {
@@ -192,9 +257,22 @@ export const handler = async (event) => {
       INVALID_AMOUNT: "Invalid request amount"
     };
 
-    const message = messages[error.message] || error.message || "Server error";
-    const status = error.message === "INSUFFICIENT_BALANCE" ? 400 : 500;
+    const message =
+      messages[error.message] ||
+      error.message ||
+      "Server error";
 
-    return reply(status, { success: false, message });
+    const status =
+      error.message === "INSUFFICIENT_BALANCE" ? 400 :
+      error.message === "USER_NOT_FOUND" ? 404 :
+      error.message === "REQUEST_NOT_FOUND" ? 404 :
+      error.message === "ALREADY_PROCESSED" ? 409 :
+      error.message === "ALREADY_REFUNDED" ? 409 :
+      500;
+
+    return reply(status, {
+      success: false,
+      message
+    });
   }
 };
